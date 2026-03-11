@@ -1,3 +1,10 @@
 {
-  "placeholderImages": []
+  "placeholderImages": [
+    {
+      "id": "login-background",
+      "description": "Abstract background for login page",
+      "imageUrl": "https://picsum.photos/seed/loginbg/1200/800",
+      "imageHint": "abstract purple"
+    }
+  ]
 }
