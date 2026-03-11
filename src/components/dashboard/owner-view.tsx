@@ -1,76 +1,123 @@
 'use client';
 import { useEffect, useState } from 'react';
 import type { User, ParkingSlot, Availability, Booking } from '@/lib/types';
-import { getOwnerParkingSlots, getAvailabilitiesForSlot, getBookingsForSlot } from '@/lib/data';
+import { getOwnerParkingSlots, getAvailabilitiesForSlot, getBookingsForSlot, toggleAvailability } from '@/lib/data';
 import { addDays, startOfMonth, endOfMonth, format } from 'date-fns';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Loading } from '@/components/ui/loading';
 import { AvailabilityCalendar } from './availability-calendar';
 import { AiInsights } from './ai-insights';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useToast } from '@/hooks/use-toast';
 
 interface OwnerViewProps {
   user: User;
 }
 
-export default function OwnerView({ user }: OwnerViewProps) {
+export default function OwnerView({ user }: Readonly<OwnerViewProps>) {
   const [slots, setSlots] = useState<ParkingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<ParkingSlot | null>(null);
   const [availabilities, setAvailabilities] = useState<Availability[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
+  const { toast } = useToast();
 
   useEffect(() => {
     async function fetchSlots() {
       setLoading(true);
-      const fetchedSlots = await getOwnerParkingSlots(user.uid);
-      setSlots(fetchedSlots);
-      if (fetchedSlots.length > 0) {
-        setSelectedSlot(fetchedSlots[0]);
+      try {
+        const fetchedSlots = await getOwnerParkingSlots(user.uid);
+        setSlots(fetchedSlots);
+        if (fetchedSlots.length > 0) {
+          setSelectedSlot(fetchedSlots[0]);
+        }
+      } catch (error) {
+        console.error('Error fetching slots:', error);
+        toast({
+          variant: "destructive",
+          title: "Error",
+          description: "Failed to load parking slots.",
+        });
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     }
     fetchSlots();
-  }, [user.uid]);
+  }, [user.uid, toast]);
 
   useEffect(() => {
     if (selectedSlot) {
       async function fetchSlotData() {
         setLoading(true);
-        const from = startOfMonth(new Date());
-        const to = endOfMonth(addDays(new Date(), 14));
-        const [fetchedAvailabilities, fetchedBookings] = await Promise.all([
-          getAvailabilitiesForSlot(selectedSlot!.id, from, to),
-          getBookingsForSlot(selectedSlot!.id, from, to),
-        ]);
-        setAvailabilities(fetchedAvailabilities);
-        setBookings(fetchedBookings);
-        setLoading(false);
+        try {
+          const from = startOfMonth(new Date());
+          const to = endOfMonth(addDays(new Date(), 14));
+          const [fetchedAvailabilities, fetchedBookings] = await Promise.all([
+            getAvailabilitiesForSlot(selectedSlot!.id, from, to),
+            getBookingsForSlot(selectedSlot!.id, from, to),
+          ]);
+          setAvailabilities(fetchedAvailabilities);
+          setBookings(fetchedBookings);
+        } catch (error) {
+          console.error('Error fetching slot data:', error);
+          toast({
+            variant: "destructive",
+            title: "Error",
+            description: "Failed to load slot data.",
+          });
+        } finally {
+          setLoading(false);
+        }
       }
       fetchSlotData();
     }
-  }, [selectedSlot]);
+  }, [selectedSlot, toast]);
 
-  const handleDateToggle = (date: Date) => {
+  const handleDateToggle = async (date: Date) => {
     if (!selectedSlot) return;
 
     const dateString = format(date, 'yyyy-MM-dd');
-    const existingAvailability = availabilities.find(a => a.date === dateString);
+    
+    // Check if date is already booked
+    const isBooked = bookings.some(b => b.date === dateString);
+    if (isBooked) {
+      toast({
+        variant: "destructive",
+        title: "Cannot Change",
+        description: "This date is already booked by a user.",
+      });
+      return;
+    }
 
-    // This is where you would call a server action to update Firestore
-    console.log(`Toggling availability for ${selectedSlot.name} on ${dateString}`);
+    try {
+      const newStatus = await toggleAvailability(selectedSlot.id, dateString);
+      
+      // Update local state
+      const existingAvailability = availabilities.find(a => a.date === dateString);
+      if (existingAvailability) {
+        setAvailabilities(availabilities.map(a => 
+          a.date === dateString ? { ...a, status: newStatus } : a
+        ));
+      } else {
+        setAvailabilities([...availabilities, { 
+          id: `${selectedSlot.id}_${dateString}`, 
+          slotId: selectedSlot.id,
+          date: dateString,
+          status: newStatus
+        }]);
+      }
 
-    if (existingAvailability) {
-      setAvailabilities(availabilities.map(a => 
-        a.date === dateString ? { ...a, status: a.status === 'available' ? 'unavailable' : 'available' } : a
-      ));
-    } else {
-      setAvailabilities([...availabilities, { 
-        id: `${selectedSlot.id}_${dateString}`, 
-        slotId: selectedSlot.id,
-        date: dateString,
-        status: 'available'
-      }]);
+      toast({
+        title: "Availability Updated",
+        description: `${selectedSlot.name} is now ${newStatus === 'available' ? 'available' : 'unavailable'} on ${format(date, 'PPP')}.`,
+      });
+    } catch (error) {
+      console.error('Error toggling availability:', error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Failed to update availability. Please try again.",
+      });
     }
   };
 

@@ -1,0 +1,100 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ============= HELPER FUNCTIONS =============
+    
+    // Check if user is authenticated
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    // Get the authenticated user's data from users collection
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    // Check if user has a specific role
+    function hasRole(role) {
+      return isSignedIn() && getUserData().role == role;
+    }
+    
+    // Check if authenticated user is an admin
+    function isAdmin() {
+      return hasRole('admin');
+    }
+    
+    // Check if authenticated user is an owner
+    function isOwner() {
+      return hasRole('owner');
+    }
+    
+    // Check if user owns a specific slot
+    function ownsSlot(slotId) {
+      return isSignedIn() && get(/databases/$(database)/documents/parkingSlots/$(slotId)).data.ownerId == request.auth.uid;
+    }
+    
+    // ============= USERS COLLECTION =============
+    // Only admins can create/update/delete users
+    // All authenticated users can read users
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+    
+    // ============= PARKING SLOTS COLLECTION =============
+    // Only admins can create/update/delete parking slots
+    // All authenticated users can read slots
+    match /parkingSlots/{slotId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+    
+    // ============= AVAILABILITIES COLLECTION =============
+    // Owners can set availability for their own slots
+    // Admins can set availability for any slot
+    // All authenticated users can read availabilities
+    match /availabilities/{availabilityId} {
+      allow read: if isSignedIn();
+      
+      // Allow create/update if:
+      // 1. User is an admin, OR
+      // 2. User is the owner of the slot
+      allow create, update: if isSignedIn() && (
+        isAdmin() || 
+        ownsSlot(request.resource.data.slotId)
+      );
+      
+      // Only admins can delete availabilities
+      allow delete: if isAdmin();
+    }
+    
+    // ============= BOOKINGS COLLECTION =============
+    // Users can create bookings for themselves
+    // Users can delete their own bookings
+    // Admins can delete any booking
+    // All authenticated users can read bookings
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn();
+      
+      // Allow create only if booking is for the authenticated user
+      allow create: if isSignedIn() && 
+                       request.resource.data.userId == request.auth.uid;
+      
+      // Allow delete if:
+      // 1. User is an admin, OR
+      // 2. User is deleting their own booking
+      allow delete: if isSignedIn() && (
+        isAdmin() || 
+        resource.data.userId == request.auth.uid
+      );
+      
+      // No updates allowed - delete and recreate instead
+      allow update: if false;
+    }
+  }
+}

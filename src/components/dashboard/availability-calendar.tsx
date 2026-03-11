@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { Calendar } from '@/components/ui/calendar';
-import { format, isBefore, startOfToday } from 'date-fns';
+import { isBefore, startOfToday, addDays } from 'date-fns';
 import type { ParkingSlot, Availability, Booking } from '@/lib/types';
 
 type CalendarMode = 'booking' | 'management';
@@ -26,11 +26,10 @@ export function AvailabilityCalendar({
   bookings,
   onDateClick,
   selectedDate,
-}: AvailabilityCalendarProps) {
+}: Readonly<AvailabilityCalendarProps>) {
   const [month, setMonth] = useState(new Date());
 
   const today = startOfToday();
-  const disabledDays = { before: mode === 'management' ? today : undefined };
   
   const getModifiers = () => {
     let bookedDates: Date[] = [];

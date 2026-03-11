@@ -1,71 +1,252 @@
-// This file will contain functions to fetch data from Firestore.
-// For now, it provides mock data for demonstration purposes.
-
+// Firestore data access layer
+import { 
+  collection, 
+  query, 
+  where, 
+  getDocs, 
+  getDoc, 
+  doc, 
+  addDoc, 
+  updateDoc, 
+  deleteDoc, 
+  writeBatch,
+  Timestamp 
+} from 'firebase/firestore';
+import { db } from './firebase';
 import type { WhitelistedUser, ParkingSlot, Booking, Availability, UserRole } from './types';
-import { addDays, format } from 'date-fns';
+import { format, startOfMonth, endOfMonth } from 'date-fns';
 
-// Mock Data
-const mockUsers: WhitelistedUser[] = [
-  { id: 'admin-user-id', email: 'admin@example.com', role: 'admin' },
-  { id: 'owner-user-id', email: 'owner@example.com', role: 'owner' },
-  { id: 'user-user-id', email: 'user@example.com', role: 'user' },
-];
+// ============= USERS =============
 
-const mockSlots: ParkingSlot[] = Array.from({ length: 5 }, (_, i) => ({
-  id: `slot-${i + 1}`,
-  name: `Parking Slot #${i + 1}`,
-  location: `Level ${Math.floor(i / 2) + 1}, Spot ${i + 1}`,
-  description: 'Covered parking, close to the elevator.',
-  ownerId: 'owner-user-id',
-  ownerName: 'owner@example.com',
-}));
-
-const today = new Date();
-const mockBookings: Booking[] = [
-  { id: 'booking-1', slotId: 'slot-1', userId: 'user-user-id', date: format(addDays(today, 2), 'yyyy-MM-dd') },
-  { id: 'booking-2', slotId: 'slot-3', userId: 'another-user-id', date: format(addDays(today, 4), 'yyyy-MM-dd') },
-];
-
-const mockAvailabilities: Availability[] = [
-  // Slot 1 is available for the next 5 days, except where booked
-  ...Array.from({ length: 5 }, (_, i) => ({ id: `slot-1_${format(addDays(today, i), 'yyyy-MM-dd')}`, slotId: 'slot-1', date: format(addDays(today, i), 'yyyy-MM-dd'), status: 'available' as const })),
-  // Slot 2 is unavailable for the next week
-  ...Array.from({ length: 7 }, (_, i) => ({ id: `slot-2_${format(addDays(today, i), 'yyyy-MM-dd')}`, slotId: 'slot-2', date: format(addDays(today, i), 'yyyy-MM-dd'), status: 'unavailable' as const })),
-  // Slot 3 is available for the next 14 days
-  ...Array.from({ length: 14 }, (_, i) => ({ id: `slot-3_${format(addDays(today, i), 'yyyy-MM-dd')}`, slotId: 'slot-3', date: format(addDays(today, i), 'yyyy-MM-dd'), status: 'available' as const })),
-];
-
-
-// Mock Firestore fetching functions
 export async function getUsers(): Promise<WhitelistedUser[]> {
-  // In a real app, you would fetch from Firestore:
-  // const snapshot = await getDocs(collection(db, 'users'));
-  // return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as WhitelistedUser));
-  return Promise.resolve(mockUsers);
+  const snapshot = await getDocs(collection(db, 'users'));
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as WhitelistedUser));
 }
 
+export async function getUserById(userId: string): Promise<WhitelistedUser | null> {
+  const docRef = doc(db, 'users', userId);
+  const docSnap = await getDoc(docRef);
+  if (docSnap.exists()) {
+    return { id: docSnap.id, ...docSnap.data() } as WhitelistedUser;
+  }
+  return null;
+}
+
+export async function createUser(email: string, role: UserRole, uid: string): Promise<void> {
+  await addDoc(collection(db, 'users'), {
+    email,
+    role,
+    uid,
+    createdAt: Timestamp.now()
+  });
+}
+
+export async function updateUserRole(userId: string, role: UserRole): Promise<void> {
+  const userRef = doc(db, 'users', userId);
+  await updateDoc(userRef, { role });
+}
+
+export async function deleteUser(userId: string): Promise<void> {
+  await deleteDoc(doc(db, 'users', userId));
+}
+
+// ============= PARKING SLOTS =============
+
 export async function getParkingSlots(): Promise<ParkingSlot[]> {
-  return Promise.resolve(mockSlots);
+  const snapshot = await getDocs(collection(db, 'parkingSlots'));
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ParkingSlot));
 }
 
 export async function getOwnerParkingSlots(ownerId: string): Promise<ParkingSlot[]> {
-  return Promise.resolve(mockSlots.filter(s => s.ownerId === ownerId));
+  const q = query(collection(db, 'parkingSlots'), where('ownerId', '==', ownerId));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ParkingSlot));
 }
+
+export async function createParkingSlot(slot: Omit<ParkingSlot, 'id'>): Promise<string> {
+  const docRef = await addDoc(collection(db, 'parkingSlots'), {
+    ...slot,
+    createdAt: Timestamp.now()
+  });
+  return docRef.id;
+}
+
+export async function updateParkingSlot(slotId: string, updates: Partial<ParkingSlot>): Promise<void> {
+  const slotRef = doc(db, 'parkingSlots', slotId);
+  await updateDoc(slotRef, { ...updates, updatedAt: Timestamp.now() });
+}
+
+export async function deleteParkingSlot(slotId: string): Promise<void> {
+  // Delete slot and all associated availabilities and bookings
+  const batch = writeBatch(db);
+  
+  // Delete slot
+  batch.delete(doc(db, 'parkingSlots', slotId));
+  
+  // Delete availabilities
+  const availQ = query(collection(db, 'availabilities'), where('slotId', '==', slotId));
+  const availSnap = await getDocs(availQ);
+  availSnap.docs.forEach(doc => batch.delete(doc.ref));
+  
+  // Delete bookings
+  const bookingQ = query(collection(db, 'bookings'), where('slotId', '==', slotId));
+  const bookingSnap = await getDocs(bookingQ);
+  bookingSnap.docs.forEach(doc => batch.delete(doc.ref));
+  
+  await batch.commit();
+}
+
+// ============= BOOKINGS =============
 
 export async function getBookingsForMonth(year: number, month: number): Promise<Booking[]> {
-  // Real app: Query bookings for the given month
-  return Promise.resolve(mockBookings);
-}
-
-export async function getAvailabilitiesForMonth(year: number, month: number): Promise<Availability[]> {
-  // Real app: Query availabilities for the given month
-  return Promise.resolve(mockAvailabilities);
+  const start = format(startOfMonth(new Date(year, month)), 'yyyy-MM-dd');
+  const end = format(endOfMonth(new Date(year, month)), 'yyyy-MM-dd');
+  
+  const q = query(
+    collection(db, 'bookings'),
+    where('date', '>=', start),
+    where('date', '<=', end)
+  );
+  
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Booking));
 }
 
 export async function getBookingsForSlot(slotId: string, from: Date, to: Date): Promise<Booking[]> {
-    return Promise.resolve(mockBookings.filter(b => b.slotId === slotId));
+  const startDate = format(from, 'yyyy-MM-dd');
+  const endDate = format(to, 'yyyy-MM-dd');
+  
+  const q = query(
+    collection(db, 'bookings'),
+    where('slotId', '==', slotId),
+    where('date', '>=', startDate),
+    where('date', '<=', endDate)
+  );
+  
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Booking));
+}
+
+export async function getUserBookings(userId: string): Promise<Booking[]> {
+  const q = query(collection(db, 'bookings'), where('userId', '==', userId));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Booking));
+}
+
+export async function createBooking(slotId: string, userId: string, userEmail: string, date: string): Promise<string> {
+  // Check if slot is available for this date
+  const availQ = query(
+    collection(db, 'availabilities'),
+    where('slotId', '==', slotId),
+    where('date', '==', date),
+    where('status', '==', 'available')
+  );
+  const availSnap = await getDocs(availQ);
+  
+  if (availSnap.empty) {
+    throw new Error('Slot is not available on this date');
+  }
+  
+  // Check if already booked
+  const bookingQ = query(
+    collection(db, 'bookings'),
+    where('slotId', '==', slotId),
+    where('date', '==', date)
+  );
+  const bookingSnap = await getDocs(bookingQ);
+  
+  if (!bookingSnap.empty) {
+    throw new Error('Slot is already booked for this date');
+  }
+  
+  const docRef = await addDoc(collection(db, 'bookings'), {
+    slotId,
+    userId,
+    userEmail,
+    date,
+    createdAt: Timestamp.now()
+  });
+  
+  return docRef.id;
+}
+
+export async function deleteBooking(bookingId: string): Promise<void> {
+  await deleteDoc(doc(db, 'bookings', bookingId));
+}
+
+// ============= AVAILABILITIES =============
+
+export async function getAvailabilitiesForMonth(year: number, month: number): Promise<Availability[]> {
+  const start = format(startOfMonth(new Date(year, month)), 'yyyy-MM-dd');
+  const end = format(endOfMonth(new Date(year, month)), 'yyyy-MM-dd');
+  
+  const q = query(
+    collection(db, 'availabilities'),
+    where('date', '>=', start),
+    where('date', '<=', end)
+  );
+  
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Availability));
 }
 
 export async function getAvailabilitiesForSlot(slotId: string, from: Date, to: Date): Promise<Availability[]> {
-    return Promise.resolve(mockAvailabilities.filter(a => a.slotId === slotId));
+  const startDate = format(from, 'yyyy-MM-dd');
+  const endDate = format(to, 'yyyy-MM-dd');
+  
+  const q = query(
+    collection(db, 'availabilities'),
+    where('slotId', '==', slotId),
+    where('date', '>=', startDate),
+    where('date', '<=', endDate)
+  );
+  
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Availability));
+}
+
+export async function setAvailability(slotId: string, date: string, status: 'available' | 'unavailable'): Promise<void> {
+  const id = `${slotId}_${date}`;
+  const docRef = doc(db, 'availabilities', id);
+  const docSnap = await getDoc(docRef);
+  
+  if (docSnap.exists()) {
+    await updateDoc(docRef, { status, updatedAt: Timestamp.now() });
+  } else {
+    await addDoc(collection(db, 'availabilities'), {
+      id,
+      slotId,
+      date,
+      status,
+      createdAt: Timestamp.now()
+    });
+  }
+}
+
+export async function toggleAvailability(slotId: string, date: string): Promise<'available' | 'unavailable'> {
+  const id = `${slotId}_${date}`;
+  const q = query(
+    collection(db, 'availabilities'),
+    where('slotId', '==', slotId),
+    where('date', '==', date)
+  );
+  const snapshot = await getDocs(q);
+  
+  if (snapshot.empty) {
+    // Create new availability as available by default
+    await addDoc(collection(db, 'availabilities'), {
+      id,
+      slotId,
+      date,
+      status: 'available',
+      createdAt: Timestamp.now()
+    });
+    return 'available';
+  } else {
+    const docRef = snapshot.docs[0].ref;
+    const currentStatus = snapshot.docs[0].data().status;
+    const newStatus = currentStatus === 'available' ? 'unavailable' : 'available';
+    await updateDoc(docRef, { status: newStatus, updatedAt: Timestamp.now() });
+    return newStatus;
+  }
 }

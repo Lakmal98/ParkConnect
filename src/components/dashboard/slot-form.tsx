@@ -9,6 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import type { ParkingSlot, WhitelistedUser } from '@/lib/types';
+import { createParkingSlot, updateParkingSlot } from '@/lib/data';
+import { useState } from 'react';
 
 const formSchema = z.object({
   name: z.string().min(3, 'Name must be at least 3 characters.'),
@@ -23,8 +25,9 @@ interface SlotFormProps {
   onSuccess?: () => void;
 }
 
-export function SlotForm({ slot, users, onSuccess }: SlotFormProps) {
+export function SlotForm({ slot, users, onSuccess }: Readonly<SlotFormProps>) {
   const { toast } = useToast();
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -35,15 +38,42 @@ export function SlotForm({ slot, users, onSuccess }: SlotFormProps) {
     },
   });
 
-  function onSubmit(values: z.infer<typeof formSchema>) {
-    // Here you would call a server action to create/update the slot
-    console.log('Form submitted:', values);
-    toast({
-      title: slot ? 'Slot Updated' : 'Slot Created',
-      description: `${values.name} has been successfully saved.`,
-    });
-    onSuccess?.();
-    form.reset();
+  async function onSubmit(values: z.infer<typeof formSchema>) {
+    setIsSubmitting(true);
+    try {
+      const ownerUser = users.find(u => u.id === values.ownerId);
+      const slotData = {
+        name: values.name,
+        location: values.location,
+        description: values.description || '',
+        ownerId: values.ownerId,
+        ownerName: ownerUser?.email || '',
+      };
+
+      if (slot) {
+        await updateParkingSlot(slot.id, slotData);
+      } else {
+        await createParkingSlot(slotData);
+      }
+
+      toast({
+        title: slot ? 'Slot Updated' : 'Slot Created',
+        description: `${values.name} has been successfully saved.`,
+      });
+      onSuccess?.();
+      if (!slot) {
+        form.reset();
+      }
+    } catch (error) {
+      console.error('Error saving slot:', error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Failed to save parking slot. Please try again.",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   return (
@@ -112,8 +142,12 @@ export function SlotForm({ slot, users, onSuccess }: SlotFormProps) {
             </FormItem>
           )}
         />
-        <Button type="submit" className="w-full">
-          {slot ? 'Update Slot' : 'Create Slot'}
+        <Button type="submit" className="w-full" disabled={isSubmitting}>
+          {(() => {
+            if (isSubmitting) return 'Saving...';
+            if (slot) return 'Update Slot';
+            return 'Create Slot';
+          })()}
         </Button>
       </form>
     </Form>
